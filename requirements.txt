@@ -1,0 +1,2 @@
+uvicorn~=0.37
+fastapi~=0.118
