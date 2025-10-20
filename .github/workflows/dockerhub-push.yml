@@ -46,46 +46,59 @@ jobs:
     needs: build
     permissions:
       contents: read
+      id-token: write
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up kubectl
-        uses: azure/setup-kubectl@v4
+      # 🔐 Login to Azure
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Configure kubeconfig
-        env:
-          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+      # ⚙️ Get AKS credentials
+      - name: Get AKS credentials
         run: |
-          mkdir -p "$HOME/.kube"
-          if echo "$KUBE_CONFIG" | base64 -d > "$HOME/.kube/config" 2>/dev/null; then
-            echo "Loaded base64-encoded kubeconfig"
-          else
-            printf "%s" "$KUBE_CONFIG" > "$HOME/.kube/config"
-            echo "Loaded plain-text kubeconfig"
-          fi
-          chmod 600 "$HOME/.kube/config"
+          az aks get-credentials \
+            --resource-group ${{ secrets.AKS_RESOURCE_GROUP }} \
+            --name ${{ secrets.AKS_CLUSTER_NAME }} \
+            --overwrite-existing
 
-      - name: Deploy image
-        env:
-          K8S_NAMESPACE: ${{ secrets.K8S_NAMESPACE }}
+      # 🧠 Set variables
+      - name: Set deployment variables
         run: |
-          NS="${K8S_NAMESPACE:-default}"
-          IMAGE="${{ secrets.DOCKERHUB_USERNAME }}/k8s-fast-api:${{ needs.build.outputs.image_tag }}"
-          kubectl -n "$NS" set image deployment/fast-api fast-api="$IMAGE"
+          echo "IMAGE=${{ secrets.DOCKERHUB_USERNAME }}/k8s-fast-api:${{ needs.build.outputs.image_tag }}" >> $GITHUB_ENV
+          echo "NS=${{ secrets.K8S_NAMESPACE }}" >> $GITHUB_ENV
 
+      # 🔁 Replace image in Kubernetes manifests
+      - name: Update image in manifests
+        run: |
+          NS="${NS:-default}"
+          echo "Using namespace: $NS"
+          echo "Using image: $IMAGE"
+
+          # Replace image in all yaml files inside ./kubernetes
+          find ./kubernetes -type f -name "*.yaml" -exec sed -i "s|image: .*k8s-fast-api:.*|image: $IMAGE|g" {} +
+
+      # 🚀 Apply Kubernetes manifests
+      - name: Apply Kubernetes manifests
+        run: |
+          NS="${NS:-default}"
+          kubectl apply -n "$NS" -f ./kubernetes
+
+      # ⏳ Wait for rollout
       - name: Wait for rollout
-        env:
-          K8S_NAMESPACE: ${{ secrets.K8S_NAMESPACE }}
         run: |
-          NS="${K8S_NAMESPACE:-default}"
-          kubectl -n "$NS" rollout status deployment/fast-api --timeout=180s
+          NS="${NS:-default}"
+          kubectl rollout status deployment/fast-api -n "$NS" --timeout=180s
 
+      # 🔄 Rollback on failure
       - name: Rollback on failure
         if: failure()
-        env:
-          K8S_NAMESPACE: ${{ secrets.K8S_NAMESPACE }}
         run: |
-          NS="${K8S_NAMESPACE:-default}"
-          kubectl -n "$NS" rollout undo deployment/fast-api
+          NS="${NS:-default}"
+          kubectl rollout undo deployment/fast-api -n "$NS"

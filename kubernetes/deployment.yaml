@@ -16,7 +16,7 @@ spec:
     spec:
       containers:
       - name: fast-api
-        image: yonasadane/k8s-start:tagname
+        image: yonasadane/k8s-start:latest
         ports:
         - containerPort: 80
         resources:
