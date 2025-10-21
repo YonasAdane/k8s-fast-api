@@ -54,14 +54,33 @@ jobs:
 
       # 🔐 Login to Azure
       - name: Azure Login
+        id: azure_login_oidc
+        continue-on-error: true
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
+      # 🔐 Fallback login using service principal secret JSON (optional)
+      - name: Azure Login Fallback
+        id: azure_login_sp
+        if: steps.azure_login_oidc.outcome == 'failure'
+        continue-on-error: true
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Validate Azure login
+        if: steps.azure_login_oidc.outcome == 'failure' && steps.azure_login_sp.outcome == 'failure'
+        run: |
+          echo "Azure login failed. Configure OIDC federated credential for this repo/branch, or add AZURE_CREDENTIALS secret as fallback."
+          exit 1
+
       # ⚙️ Get AKS credentials
       - name: Get AKS credentials
+        id: get_aks
+        if: steps.azure_login_oidc.outcome == 'success' || steps.azure_login_sp.outcome == 'success'
         run: |
           az aks get-credentials \
             --resource-group ${{ secrets.AKS_RESOURCE_GROUP }} \
@@ -70,12 +89,14 @@ jobs:
 
       # 🧠 Set variables
       - name: Set deployment variables
+        if: steps.get_aks.outcome == 'success'
         run: |
           echo "IMAGE=${{ secrets.DOCKERHUB_USERNAME }}/k8s-fast-api:${{ needs.build.outputs.image_tag }}" >> $GITHUB_ENV
           echo "NS=${{ secrets.K8S_NAMESPACE }}" >> $GITHUB_ENV
 
       # 🔁 Replace image in Kubernetes manifests
       - name: Update image in manifests
+        if: steps.get_aks.outcome == 'success'
         run: |
           NS="${NS:-default}"
           echo "Using namespace: $NS"
@@ -86,19 +107,21 @@ jobs:
 
       # 🚀 Apply Kubernetes manifests
       - name: Apply Kubernetes manifests
+        if: steps.get_aks.outcome == 'success'
         run: |
           NS="${NS:-default}"
           kubectl apply -n "$NS" -f ./kubernetes
 
       # ⏳ Wait for rollout
       - name: Wait for rollout
+        if: steps.get_aks.outcome == 'success'
         run: |
           NS="${NS:-default}"
           kubectl rollout status deployment/fast-api -n "$NS" --timeout=180s
 
       # 🔄 Rollback on failure
       - name: Rollback on failure
-        if: failure()
+        if: failure() && steps.get_aks.outcome == 'success'
         run: |
           NS="${NS:-default}"
           kubectl rollout undo deployment/fast-api -n "$NS"
