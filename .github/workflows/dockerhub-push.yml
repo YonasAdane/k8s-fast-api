@@ -94,23 +94,21 @@ jobs:
           echo "IMAGE=${{ secrets.DOCKERHUB_USERNAME }}/k8s-fast-api:${{ needs.build.outputs.image_tag }}" >> $GITHUB_ENV
           echo "NS=${{ secrets.K8S_NAMESPACE }}" >> $GITHUB_ENV
 
-      # 🔁 Replace image in Kubernetes manifests
-      - name: Update image in manifests
-        if: steps.get_aks.outcome == 'success'
-        run: |
-          NS="${NS:-default}"
-          echo "Using namespace: $NS"
-          echo "Using image: $IMAGE"
-
-          # Replace image in all yaml files inside ./kubernetes
-          find ./kubernetes -type f -name "*.yaml" -exec sed -i "s|image: .*k8s-fast-api:.*|image: $IMAGE|g" {} +
-
-      # 🚀 Apply Kubernetes manifests
+      # 🚀 Apply base Kubernetes manifests
       - name: Apply Kubernetes manifests
         if: steps.get_aks.outcome == 'success'
         run: |
           NS="${NS:-default}"
           kubectl apply -n "$NS" -f ./kubernetes
+
+      # 🚀 Update deployment image to the built SHA tag
+      - name: Update deployment image
+        if: steps.get_aks.outcome == 'success'
+        run: |
+          NS="${NS:-default}"
+          echo "Using namespace: $NS"
+          echo "Using image: $IMAGE"
+          kubectl set image deployment/fast-api fast-api="$IMAGE" -n "$NS"
 
       # ⏳ Wait for rollout
       - name: Wait for rollout
@@ -119,9 +117,17 @@ jobs:
           NS="${NS:-default}"
           kubectl rollout status deployment/fast-api -n "$NS" --timeout=180s
 
+      - name: Show diagnostics on failure
+        if: failure() && steps.get_aks.outcome == 'success'
+        run: |
+          NS="${NS:-default}"
+          kubectl get deploy,pods -n "$NS" -o wide
+          kubectl describe deployment fast-api -n "$NS"
+          kubectl get events -n "$NS" --sort-by=.metadata.creationTimestamp | tail -n 50
+
       # 🔄 Rollback on failure
       - name: Rollback on failure
         if: failure() && steps.get_aks.outcome == 'success'
         run: |
           NS="${NS:-default}"
-          kubectl rollout undo deployment/fast-api -n "$NS"
+          kubectl rollout undo deployment/fast-api -n "$NS" || echo "No rollout history available for fast-api; skipping rollback."
